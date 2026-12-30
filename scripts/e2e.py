@@ -71,7 +71,11 @@ try:
         if LANG == 'en':
             page.get_by_role('button', name='Switch to English').click()
         expect(page.locator('html')).to_have_attribute('lang', LANG)
-        expect(page.get_by_role('heading', name=ui('讓每一份照護，都有依據。'))).to_be_visible()
+        expect(page.get_by_role('button', name=ui('上傳影片'), exact=True)).to_be_visible()
+        check_english(page)
+        page.screenshot(path=str(OUT/'00-home.png'))
+        page.get_by_role('link', name=ui('進入工作區')).click()
+        expect(page.get_by_role('heading', name=ui('照護總覽'))).to_be_visible()
         page.screenshot(path=str(OUT/'01-empty.png'), full_page=True)
         page.get_by_role('button', name=ui('建立住民'), exact=True).click()
         page.get_by_label(ui('住民代號或名稱')).fill('Demo resident A')
@@ -86,11 +90,12 @@ try:
         expect(page.get_by_role('dialog')).not_to_be_visible()
         report['checks'].append('resident creation')
         page.get_by_role('button', name=ui('新增影片'), exact=True).click()
-        page.locator('input[type=file]').set_input_files(str(ROOT/'test_videos/fall_event.mp4'))
+        chosen_file = page.get_by_role('dialog').locator('input[type=file]')
+        chosen_file.set_input_files(str(ROOT/'test_videos/fall_event.mp4'))
         page.get_by_label(ui('實際拍攝開始時間')).fill('2026-09-28T10:00')
         check_english(page)
         toggle_twice(page, page.get_by_role('dialog'))
-        assert page.locator('input[type=file]').evaluate('(el) => el.files[0].name') == 'fall_event.mp4'
+        assert chosen_file.evaluate('(el) => el.files[0].name') == 'fall_event.mp4'
         expect(page.get_by_label(ui('實際拍攝開始時間'))).to_have_value('2026-09-28T10:00')
         page.get_by_role('button', name=ui('上傳並開始分析')).click()
         expect(page.get_by_role('dialog')).not_to_be_visible(timeout=60000)
@@ -103,22 +108,28 @@ try:
         details = page.request.get(url+f'/api/videos/{vid}').json()
         report['video'] = {k:v for k,v in details.items() if k in ('status','duration','details','selected_track','events')}
         assert details['status'] == 'done'
-        if details['selected_track'] is None and details['details']['tracks']:
+        tracks = [t['id'] for t in details['details']['tracks']]
+        def toggle_track(track_id, checked):
+            box = page.get_by_role('checkbox', name=f'T{track_id}', exact=True)
             with page.expect_response('**/assign'):
-                page.get_by_label(ui('此住民對應的追蹤代號（可複選）')).select_option(str(details['details']['tracks'][0]['id']))
-            expect(page.get_by_label(ui('此住民對應的追蹤代號（可複選）'))).to_be_enabled()
-        if len(details['details']['tracks']) > 1:
-            tracks = [str(t['id']) for t in details['details']['tracks'][:2]]
-            with page.expect_response('**/assign'):
-                page.get_by_label(ui('此住民對應的追蹤代號（可複選）')).select_option(tracks)
-            expect(page.get_by_label(ui('此住民對應的追蹤代號（可複選）'))).to_be_enabled()
+                box.set_checked(checked)
+            expect(box).to_be_enabled()
+            expect(box).to_be_checked(checked=checked)
+        if details['selected_track'] is None and tracks:
+            toggle_track(tracks[0], True)
+        if len(tracks) > 1:
+            toggle_track(tracks[1], True)
             assigned = page.request.get(url+f'/api/videos/{vid}').json()['details']['assigned_tracks']
-            assert sorted(assigned) == sorted(map(int, tracks))
-            with page.expect_response('**/assign'):
-                page.get_by_label(ui('此住民對應的追蹤代號（可複選）')).select_option(tracks[:1])
-            expect(page.get_by_label(ui('此住民對應的追蹤代號（可複選）'))).to_be_enabled()
+            assert sorted(assigned) == sorted(tracks[:2])
+            toggle_track(tracks[1], False)
             report['checks'].append('manual multi-track assignment UI')
         report['checks'].append('real upload, progress, YOLO + OmDet analysis, playable skeleton')
+        for bar in page.locator('.segment').all():
+            start, end = map(float, bar.get_attribute('title').split(' · ')[-1].rstrip('s').split('–'))
+            left_pct, width_pct = bar.evaluate('(el) => [parseFloat(el.style.left), parseFloat(el.style.width)]')
+            assert abs(left_pct - 100 * start / details['duration']) < .01
+            assert abs(width_pct - 100 * (end-start) / details['duration']) < .01
+        report['checks'].append('timeline position and length match source time')
         if page.locator('.segment.fall').count():
             target = [e for e in details['events'] if e['kind']=='fall' and e['track_id']==details['details']['tracks'][0]['id']][-1]['start']
             page.locator('.segment.fall').last.click()
@@ -126,6 +137,19 @@ try:
             report['checks'].append('timeline seeks to actual evidence timestamp')
         page.screenshot(path=str(OUT/'02-workspace.png'), full_page=True)
         check_english(page)
+        expect(page.get_by_label(ui('照護問題'))).to_have_count(0)
+        expect(page.get_by_role('button', name=ui('全部日期'))).to_have_count(0)
+        playback = page.locator('video').evaluate('(v) => v.currentTime')
+        source = page.locator('video').get_attribute('src')
+        toggle_twice(page)
+        assert page.locator('video').get_attribute('src') == source
+        assert abs(page.locator('video').evaluate('(v) => v.currentTime')-playback) < .1
+        report['checks'].append('switching languages preserves playback in Video analysis')
+        page.get_by_role('navigation').get_by_role('button', name=ui('照護紀錄')).click()
+        expect(page.get_by_role('heading', name=ui('照護紀錄'), exact=True)).to_be_visible()
+        expect(page.get_by_label(ui('照護問題'))).to_have_count(1)
+        expect(page.get_by_role('button', name=ui('全部日期'))).to_be_visible()
+        report['checks'].append('only Care records displays the question field and date filter')
         page.get_by_label(ui('照護問題')).fill(ui('有疑似跌倒嗎？'))
         with page.expect_response('**/api/query', timeout=180000) as response:
             page.get_by_role('button', name=ui('送出問題')).click()
@@ -135,22 +159,22 @@ try:
         assert result['mode'] == 'local_llm', result
         expect(page.locator('.answer')).to_be_visible()
         expect(page.locator('.answer > p').first).to_have_text(result['answers'][LANG])
-        playback = page.locator('video').evaluate('(v) => v.currentTime')
-        source = page.locator('video').get_attribute('src')
         other = 'zh-TW' if LANG == 'en' else 'en'
         page.locator('button.language-toggle').click()
         expect(page.locator('.answer > p').first).to_have_text(result['answers'][other])
         page.locator('button.language-toggle').click()
         expect(page.locator('.answer > p').first).to_have_text(result['answers'][LANG])
-        assert page.locator('video').get_attribute('src') == source
-        assert abs(page.locator('video').evaluate('(v) => v.currentTime')-playback) < .1
         expect(page.get_by_label(ui('照護問題'))).to_have_value(ui('有疑似跌倒嗎？'))
         check_english(page)
-        report['checks'].append('existing answer translates without new query and playback is preserved')
+        report['checks'].append('existing answer translates without a new query')
         report['checks'].append('real local LLM question and evidence response')
         if details['events']:
-            page.locator('.event-card .event-actions button').first.click()
+            if result['evidence']:
+                page.locator('.answer .event-main').first.click()
+            else:
+                page.get_by_role('button', name=ui('回看證據'), exact=True).click()
             expect(page.locator('video')).to_be_visible()
+            expect(page.get_by_label(ui('照護問題'))).to_have_count(0)
             page.locator('.event-card').first.get_by_role('button', name=ui('人工覆核')).click()
             page.get_by_label(ui('覆核結果')).select_option('confirmed')
             page.get_by_label(ui('備註'), exact=True).fill('Replay checked for workflow testing, not a clinical assessment.')
@@ -162,7 +186,17 @@ try:
             page.get_by_role('button', name=ui('儲存覆核')).click()
             expect(page.get_by_role('dialog')).not_to_be_visible()
             report['checks'].append('evidence navigation and review persistence')
-        page.get_by_role('button', name=ui('照護日誌')).click()
+        page.get_by_role('navigation').get_by_role('button', name=ui('照護紀錄')).click()
+        expect(page.get_by_role('heading', name=ui('照護紀錄'), exact=True)).to_be_visible()
+        expect(page.get_by_label(ui('照護問題'))).to_have_value(ui('有疑似跌倒嗎？'))
+        expect(page.get_by_role('heading', name=ui('事件明細'))).to_be_visible()
+        page.get_by_role('button', name=ui('搜尋事件')).click()
+        expect(page.get_by_role('searchbox', name=ui('搜尋事件'))).to_be_visible()
+        page.get_by_role('button', name=ui('搜尋事件')).click()
+        page.get_by_label(ui('覆核狀態'), exact=True).select_option('confirmed')
+        expect(page.get_by_role('button', name=ui('回看證據'), exact=True)).to_be_visible()
+        page.get_by_label(ui('覆核狀態'), exact=True).select_option('')
+        report['checks'].append('questions, event search and review filter share Care records')
         with page.expect_download() as download:
             page.get_by_role('link', name=ui('匯出 CSV')).click()
         download.value.save_as(OUT/'records.csv')
@@ -170,7 +204,7 @@ try:
         assert (OUT/'records.csv').read_text(encoding='utf-8-sig').startswith('Event ID,Resident' if LANG == 'en' else '事件編號,住民')
         check_english(page)
         report['checks'].append('CSV export')
-        page.screenshot(path=str(OUT/'03-journal.png'), full_page=True)
+        page.screenshot(path=str(OUT/'03-records.png'), full_page=True)
         page.reload()
         expect(page.locator('html')).to_have_attribute('lang', LANG)
         expect(page.get_by_label(ui('切換住民'))).to_have_value(details['resident_id'])
@@ -180,6 +214,8 @@ try:
         persisted = page.request.get(url+f'/api/videos/{vid}').json()
         assert persisted['status'] == 'done'
         assert any(e['review'] == 'confirmed' for e in persisted['events'])
+        expect(page.get_by_role('button', name=ui('播放骨架預覽'))).to_be_visible()
+        expect(page.get_by_role('button', name=ui('查看分析結果'))).to_be_visible()
         report['checks'].append('service restart retains video, events and review')
         page.screenshot(path=str(OUT/'04-overview.png'), full_page=True)
         for width, height, name in [(834,1112,'tablet'),(390,844,'mobile')]:

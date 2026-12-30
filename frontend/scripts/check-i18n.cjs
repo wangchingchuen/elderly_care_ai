@@ -10,17 +10,19 @@ for (const [key, value] of Object.entries(catalog)) {
   assert(value.trim() && !cjk.test(value), 'Missing English translation: '+key);
   assert.deepEqual((key.match(/\{\d+\}/g) || []).sort(), (value.match(/\{\d+\}/g) || []).sort(), 'Placeholder mismatch: '+key);
 }
-const code = fs.readFileSync(path.join(root, 'src/main.tsx'), 'utf8');
-const tree = ts.createSourceFile('main.tsx', code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-function visit(node) {
+function visit(node, tree) {
   if (ts.isCallExpression(node) && ['t', 'setNotice', 'setError'].includes(node.expression.getText(tree))) {
     const key = node.arguments[0];
     if (key && ts.isStringLiteral(key) && cjk.test(key.text)) assert(key.text in catalog, 'Untranslated message: '+key.text);
   }
   if (ts.isJsxText(node)) assert(!cjk.test(node.text), 'Untranslated JSX: '+node.text);
-  ts.forEachChild(node, visit);
+  ts.forEachChild(node, child => visit(child, tree));
 }
-visit(tree);
+for (const file of fs.readdirSync(path.join(root, 'src')).filter(file => /\.tsx?$/.test(file))) {
+  const code = fs.readFileSync(path.join(root, 'src', file), 'utf8');
+  const tree = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
+  visit(tree, tree);
+}
 // Execute the actual translator, including persistence and disabled browser storage.
 const compiled = ts.transpileModule(fs.readFileSync(path.join(root, 'src/i18n.ts'), 'utf8'), {
   compilerOptions: {module: ts.ModuleKind.CommonJS, esModuleInterop:true},

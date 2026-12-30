@@ -201,3 +201,20 @@ def test_keyword_fallback_does_not_claim_intake_or_diagnosis(monkeypatch, tmp_pa
     for question in ['他吃了多少？','What medication did they take?']:
         plan, mode, warning = planner.plan(question)
         assert plan['kind'] == 'unsupported' and mode == 'rules' and warning
+
+
+def test_quick_analysis_is_explicit_atomic_and_isolated(client):
+    known = resident(client)
+    def quick(name):
+        return client.post('/api/videos', data={
+            'quick': 'true', 'recorded_at': '2026-10-22T13:45:00+08:00',
+            'daily_enabled': 'false', 'video': (io.BytesIO(b'sample'), name),
+        })
+    assert quick('bad.txt').status_code == 400
+    assert len(client.get('/api/residents').json) == 1
+    first, second = quick('a.mp4'), quick('a.mp4')
+    assert first.status_code == second.status_code == 202
+    assert first.json['daily_enabled'] == 0
+    assert len({first.json['resident_id'], second.json['resident_id'], known}) == 3
+    assert client.get('/api/videos?resident_id=' + known).json == []
+    assert len(client.get('/api/residents').json) == 3

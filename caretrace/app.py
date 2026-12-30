@@ -180,7 +180,12 @@ def create_app(data_dir=None, analyzer=None, planner=None, start_worker=True):
             with connect(database) as db:
                 rows = db.execute('SELECT * FROM videos' + (' WHERE resident_id=?' if resident else '') + ' ORDER BY created_at DESC', (resident,) if resident else ()).fetchall()
             return jsonify([public_video(unpack(r)) for r in rows])
-        resident = require_resident(request.form.get('resident_id', ''))
+        resident_id = request.form.get('resident_id', '')
+        quick = not resident_id and request.form.get('quick') == 'true'
+        if quick:
+            resident_id = uuid.uuid4().hex
+        else:
+            require_resident(resident_id)
         recorded = request.form.get('recorded_at', '')
         try:
             dt = datetime.fromisoformat(recorded.replace('Z', '+00:00'))
@@ -207,9 +212,13 @@ def create_app(data_dir=None, analyzer=None, planner=None, start_worker=True):
                 for chunk in iter(lambda: f.read(1024*1024), b''):
                     digest.update(chunk)
             with connect(database) as db:
+                # Keep trial clips separate, and create no profile if the upload fails.
+                if quick:
+                    db.execute('INSERT INTO residents(id,name,created_at) VALUES (?,?,?)',
+                               (resident_id, 'Demo-' + resident_id[:8], now()))
                 db.execute('''INSERT INTO videos(id,resident_id,filename,recorded_at,created_at,status,stage,source_path,sha256,daily_enabled)
                               VALUES (?,?,?,?,?,'queued','等待分析',?,?,?)''',
-                           (video_id, resident['id'], Path(upload.filename.replace('\\', '/')).name[:200], dt.isoformat(), now(), str(source), digest.hexdigest(), int(request.form.get('daily_enabled', 'true') == 'true')))
+                           (video_id, resident_id, Path(upload.filename.replace('\\', '/')).name[:200], dt.isoformat(), now(), str(source), digest.hexdigest(), int(request.form.get('daily_enabled', 'true') == 'true')))
         except Exception:
             shutil.rmtree(folder)
             raise
